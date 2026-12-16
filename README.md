@@ -19,9 +19,9 @@ The list also shows how many of your keys use each plugin. Click a column header
 
 Disabling a plugin moves its folder from `%APPDATA%\Elgato\StreamDeck\Plugins` to `Plugins-disabled` next to it, and enabling moves it back. No plugin files are deleted.
 
-Apply closes Stream Deck, stops any process still running from the plugins being moved, moves the folders, and starts Stream Deck again if it was running.
+Apply closes Stream Deck, stops any process still running from the plugins being moved, moves the folders, and starts Stream Deck again in the tray if it was running.
 
-If you reinstall a plugin while it's disabled and later disable it again, the older copy is kept in `Plugins-disabled\_replaced copies`.
+If an older copy or leftover files of a plugin are in the way, they're kept in `Plugins-disabled\_replaced copies`.
 
 ## Good to know
 

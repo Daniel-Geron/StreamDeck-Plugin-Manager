@@ -130,7 +130,8 @@ function Get-Notes($p) {
 # ---- UI
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Stream Deck Plugins'
-$form.Size = New-Object System.Drawing.Size(1060, 600)
+$g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero); $scale = $g.DpiX / 96; $g.Dispose()   # sizes below are for 100% display scaling
+$form.Size = New-Object System.Drawing.Size([int](1060 * $scale), [int](600 * $scale))
 $form.StartPosition = 'CenterScreen'
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
@@ -148,7 +149,7 @@ $columns = @(
     @{ Title = 'Notes';   Width = 230; Key = { Get-Notes $_ } },
     @{ Title = 'Folder';  Width = 190; Key = { $_.Folder } }
 )
-foreach ($c in $columns) { [void]$list.Columns.Add($c.Title, $c.Width) }
+foreach ($c in $columns) { [void]$list.Columns.Add($c.Title, [int]($c.Width * $scale)) }
 
 $bottom = New-Object System.Windows.Forms.FlowLayoutPanel
 $bottom.Dock = 'Bottom'; $bottom.FlowDirection = 'RightToLeft'; $bottom.AutoSize = $true
@@ -180,9 +181,14 @@ function Get-StatusText($p) {
 }
 
 function Update-Pending {
-    $n = @($script:plugins | Where-Object { $script:wanted[$_.Folder] -ne $_.Enabled }).Count
+    $changes = @($script:plugins | Where-Object { $script:wanted[$_.Folder] -ne $_.Enabled })
+    $n = $changes.Count
+    $keys = ($changes | Where-Object { $_.Enabled } | Measure-Object Keys -Sum).Sum
     $apply.Enabled = $n -gt 0
-    $status.Text = if ($n) { "$n pending change(s)" } else { '' }
+    $status.Text = if ($n) {
+        $(if ($n -eq 1) { '1 pending change' } else { "$n pending changes" }) +
+        $(if ($keys) { " - $keys key$(if ($keys -ne 1) { 's' }) will stop working" })
+    } elseif (-not $script:plugins) { "No plugins found in $enabledDir" } else { '' }
 }
 
 function Fill-List {
@@ -245,54 +251,81 @@ $list.Add_ItemChecked({
 $reload.Add_Click({ Load-List })
 $openDir.Add_Click({ Start-Process explorer.exe $root })
 
+# Moves a folder, retrying for a few seconds in case a file in it is still being released
+function Move-Folder($from, $to) {
+    for ($i = 1; ; $i++) {
+        try { Move-Item -LiteralPath $from -Destination $to -ErrorAction Stop; return }
+        catch { if ($i -ge 5) { throw }; Start-Sleep -Milliseconds 700 }
+    }
+}
+
+# Processes of the given plugins: their own exes, and Stream Deck's Node.js running their scripts
+function Get-PluginProcesses($paths) {
+    $nodeDir = (Join-Path $root 'NodeJS') + '\'
+    Get-CimInstance Win32_Process | Where-Object {
+        $exePath = $_.ExecutablePath; $cmd = $_.CommandLine
+        if (-not $exePath) { return $false }
+        foreach ($path in $paths) {
+            if ($exePath.StartsWith("$path\", 'OrdinalIgnoreCase')) { return $true }
+            if ($exePath.StartsWith($nodeDir, 'OrdinalIgnoreCase') -and $cmd -and
+                $cmd.IndexOf("$path\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        }
+        $false
+    }
+}
+
 $apply.Add_Click({
     $changes = @($script:plugins | Where-Object { $script:wanted[$_.Folder] -ne $_.Enabled })
     if (-not $changes) { return }
-    $form.UseWaitCursor = $true; $apply.Enabled = $false
+    $form.UseWaitCursor = $true; $bottom.Enabled = $false; $list.Enabled = $false
     $status.Text = 'Closing Stream Deck...'; $form.Refresh()
 
-    # Stop Stream Deck (and any plugin processes still running from the folders we move)
-    $sd = Get-Process StreamDeck -ErrorAction SilentlyContinue
-    $exe = if ($sd -and $sd[0].Path) { $sd[0].Path } else { $defaultExe }
-    $wasRunning = [bool]$sd
-    if ($sd) { $sd | Stop-Process -Force; $sd | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }
-    $paths = $changes | ForEach-Object { $_.Path }
-    Get-Process | Where-Object {
-        $pp = $_.Path; $pp -and ($paths | Where-Object { $pp.StartsWith($_, 'OrdinalIgnoreCase') })
-    } | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 800
-
     $errors = @()
-    foreach ($p in $changes) {
-        $enable = $script:wanted[$p.Folder]
-        $dest = Join-Path ($(if ($enable) { $enabledDir } else { $disabledDir })) $p.Folder
-        if (Test-Path $dest) {
-            if (-not $enable -and $p.StaleCopy) {
-                # An older disabled copy is in the way: keep it, but out of the way
-                if (-not (Test-Path $replacedDir)) { New-Item -ItemType Directory $replacedDir | Out-Null }
-                $aside = Join-Path $replacedDir ("{0} (replaced {1:yyyy-MM-dd HH-mm})" -f $p.Folder, (Get-Date))
-                try { Move-Item -LiteralPath $p.StaleCopy -Destination $aside -ErrorAction Stop }
-                catch { $errors += "$($p.Name): couldn't move the old disabled copy aside: $($_.Exception.Message)"; continue }
-            } else { $errors += "$($p.Name): '$dest' already exists"; continue }
+    $sd = @(Get-Process StreamDeck -ErrorAction SilentlyContinue)
+    $exe = if ($sd -and $sd[0].Path) { $sd[0].Path } else { $defaultExe }
+    try {
+        if ($sd) {
+            $sd | Stop-Process -Force -ErrorAction SilentlyContinue
+            $sd | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+            if (Get-Process StreamDeck -ErrorAction SilentlyContinue) { throw "Stream Deck couldn't be closed, so nothing was changed." }
         }
-        $ok = $false
-        for ($i = 0; $i -lt 5 -and -not $ok; $i++) {
-            try { Move-Item -LiteralPath $p.Path -Destination $dest -ErrorAction Stop; $ok = $true }
-            catch { $err = $_.Exception.Message; Start-Sleep -Milliseconds 700 }
-        }
-        if (-not $ok) { $errors += "$($p.Name): $err" }
-    }
+        Get-PluginProcesses @($changes | ForEach-Object { $_.Path }) |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-    if ($wasRunning -and (Test-Path $exe)) { Start-Process $exe }
-    $form.UseWaitCursor = $false
+        $status.Text = 'Moving plugins...'; $form.Refresh()
+        foreach ($p in $changes) {
+            $dest = Join-Path $(if ($script:wanted[$p.Folder]) { $enabledDir } else { $disabledDir }) $p.Folder
+            try {
+                if (Test-Path -LiteralPath $dest) {
+                    # An older copy or leftover files are in the way: keep them, but out of the way
+                    if (-not (Test-Path -LiteralPath $replacedDir)) { New-Item -ItemType Directory $replacedDir | Out-Null }
+                    Move-Folder $dest (Join-Path $replacedDir ('{0} (replaced {1:yyyy-MM-dd HH-mm-ss})' -f $p.Folder, (Get-Date)))
+                }
+                Move-Folder $p.Path $dest
+            } catch { $errors += "$($p.Name): $($_.Exception.Message)" }
+        }
+    } catch { $errors += $_.Exception.Message }
+    finally {
+        # --runinbk: start in the tray, as at sign-in, instead of opening the Stream Deck window
+        if ($sd -and -not (Get-Process StreamDeck -ErrorAction SilentlyContinue)) {
+            try { Start-Process $exe '--runinbk' -ErrorAction Stop } catch { $errors += "Stream Deck couldn't be restarted: $($_.Exception.Message)" }
+        }
+        $form.UseWaitCursor = $false; $bottom.Enabled = $true; $list.Enabled = $true
+    }
     Load-List
     if ($errors) {
-        [void][System.Windows.Forms.MessageBox]::Show(($errors -join "`n"), 'Some plugins could not be moved', 'OK', 'Warning')
+        [void][System.Windows.Forms.MessageBox]::Show($form, ($errors -join "`n"), 'Some changes could not be made', 'OK', 'Warning')
     } else {
-        $status.Text = 'Done' + $(if ($wasRunning) { ' - Stream Deck restarted' } else { '' })
+        $status.Text = 'Done' + $(if ($sd) { ' - Stream Deck restarted' } else { '' })
     }
 })
 
 if ($env:SDPM_NO_UI) { return }   # lets the data functions be tested without opening the window
+
+# Opened twice: bring up the window that's already open
+$first = $false
+$mutex = New-Object System.Threading.Mutex($true, 'StreamDeckPluginManager', [ref]$first)
+if (-not $first) { [void](New-Object -ComObject WScript.Shell).AppActivate($form.Text); return }
+
 Load-List
 [void]$form.ShowDialog()

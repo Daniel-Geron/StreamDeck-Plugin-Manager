@@ -1,0 +1,3 @@
+# Keep Windows line endings in ZIP downloads too
+*.cmd -text
+*.ps1 -text
