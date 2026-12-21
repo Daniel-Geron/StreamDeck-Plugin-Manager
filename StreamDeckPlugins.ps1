@@ -1,4 +1,4 @@
-# Stream Deck plugin enable/disable manager.
+# StreamDeck Plugin Manager: enable/disable Stream Deck plugins.
 # Disabled plugins are moved to %APPDATA%\Elgato\StreamDeck\Plugins-disabled
 # (nothing is deleted), so Stream Deck won't load or run them.
 
@@ -129,7 +129,7 @@ function Get-Notes($p) {
 
 # ---- UI
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'Stream Deck Plugins'
+$form.Text = 'StreamDeck Plugin Manager'
 $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero); $scale = $g.DpiX / 96; $g.Dispose()   # sizes below are for 100% display scaling
 $form.Size = New-Object System.Drawing.Size([int](1060 * $scale), [int](600 * $scale))
 $form.StartPosition = 'CenterScreen'
@@ -274,6 +274,17 @@ function Get-PluginProcesses($paths) {
     }
 }
 
+# Waits until no StreamDeck process is listed. A killed process can stay listed for a moment
+# after Wait-Process returns, so poll instead of trusting one check.
+function Wait-StreamDeckGone($seconds = 10) {
+    $until = (Get-Date).AddSeconds($seconds)
+    while (Get-Process StreamDeck -ErrorAction SilentlyContinue) {
+        if ((Get-Date) -gt $until) { return $false }
+        Start-Sleep -Milliseconds 250
+    }
+    $true
+}
+
 $apply.Add_Click({
     $changes = @($script:plugins | Where-Object { $script:wanted[$_.Folder] -ne $_.Enabled })
     if (-not $changes) { return }
@@ -286,8 +297,7 @@ $apply.Add_Click({
     try {
         if ($sd) {
             $sd | Stop-Process -Force -ErrorAction SilentlyContinue
-            $sd | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
-            if (Get-Process StreamDeck -ErrorAction SilentlyContinue) { throw "Stream Deck couldn't be closed, so nothing was changed." }
+            if (-not (Wait-StreamDeckGone 10)) { throw "Stream Deck couldn't be closed, so nothing was changed." }
         }
         Get-PluginProcesses @($changes | ForEach-Object { $_.Path }) |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -307,7 +317,7 @@ $apply.Add_Click({
     } catch { $errors += $_.Exception.Message }
     finally {
         # --runinbk: start in the tray, as at sign-in, instead of opening the Stream Deck window
-        if ($sd -and -not (Get-Process StreamDeck -ErrorAction SilentlyContinue)) {
+        if ($sd -and (Wait-StreamDeckGone 3)) {
             try { Start-Process $exe '--runinbk' -ErrorAction Stop } catch { $errors += "Stream Deck couldn't be restarted: $($_.Exception.Message)" }
         }
         $form.UseWaitCursor = $false; $bottom.Enabled = $true; $list.Enabled = $true

@@ -1,4 +1,4 @@
-# Stream Deck Plugin Manager
+# StreamDeck Plugin Manager
 
 A very light Windows tool for turning Elgato Stream Deck plugins on and off without uninstalling them. Disabled plugins don't load or run. It's a single PowerShell script with nothing to install.
 
